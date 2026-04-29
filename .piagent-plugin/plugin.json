@@ -5,7 +5,7 @@
   "version": "0.1.0",
   "entry": "./dist/index.mjs",
   "displayName": "WeChat",
-  "description": "WeChat iLink Bot API transport. Use pnpm run login to scan a QR code first.",
+  "description": "WeChat iLink Bot API transport with QR login or manual iLink configuration.",
   "permissions": {
     "network": [
       "ilinkai.weixin.qq.com"
@@ -16,18 +16,50 @@
     "settings": {
       "scope": "transport_account",
       "supportsMultipleAccounts": false,
+      "setupMethods": [
+        {
+          "id": "wechat_qr_login",
+          "kind": "qr",
+          "label": "Scan QR code",
+          "description": "Use WeChat to scan an iLink QR code and let the plugin fill bot credentials.",
+          "recommended": true,
+          "outputConfigKeys": [
+            "accountExternalId",
+            "baseUrl",
+            "userId"
+          ],
+          "outputSecretKeys": [
+            "token"
+          ]
+        },
+        {
+          "id": "manual_ilink_config",
+          "kind": "form",
+          "label": "Manual iLink configuration",
+          "fields": [
+            "accountExternalId",
+            "token",
+            "baseUrl",
+            "allowedUserIds",
+            "groupPolicy",
+            "allowedGroupIds"
+          ]
+        }
+      ],
       "fields": [
         {
           "key": "accountExternalId",
           "type": "text",
-          "label": "WeChat Bot Account ID",
-          "required": true
+          "label": "iLink Bot ID",
+          "required": true,
+          "description": "The ilink_bot_id returned by QR login or pnpm run login."
         },
         {
           "key": "token",
           "type": "secret",
-          "label": "WeChat Bot Token",
-          "required": true
+          "label": "iLink Bot Token",
+          "required": true,
+          "description": "The bot_token returned by QR login or pnpm run login."
         },
         {
           "key": "baseUrl",
@@ -38,7 +70,8 @@
         {
           "key": "allowedUserIds",
           "type": "text",
-          "label": "Allowed user IDs"
+          "label": "Allowed user IDs",
+          "description": "Comma-separated WeChat user IDs. Leave empty to allow all DMs."
         },
         {
           "key": "groupPolicy",
@@ -63,7 +96,8 @@
         {
           "key": "allowedGroupIds",
           "type": "text",
-          "label": "Allowed group IDs"
+          "label": "Allowed group IDs",
+          "description": "Comma-separated group IDs when group policy is allowlist."
         }
       ]
     }

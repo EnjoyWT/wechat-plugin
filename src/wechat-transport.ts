@@ -39,7 +39,7 @@ const MSG_STATE_FINISH = 2
 const LONG_POLL_TIMEOUT_MS = 35_000
 const QR_SETUP_METHOD_ID = 'wechat_qr_login'
 const MANUAL_SETUP_METHOD_ID = 'manual_ilink_config'
-const QR_SETUP_TIMEOUT_MS = 8 * 60 * 1000
+const QR_SETUP_TIMEOUT_MS = 2 * 60 * 1000
 
 type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>
 
@@ -892,7 +892,7 @@ export async function runWeChatQrLogin(input: {
   const qr = await getWeChatQrCode({ fetchImpl, baseUrl, botType: input.botType })
   input.onQrCode?.(qr.qrcodeImgContent ?? qr.qrcode)
 
-  const deadline = Date.now() + (input.timeoutMs ?? 8 * 60 * 1000)
+  const deadline = Date.now() + (input.timeoutMs ?? QR_SETUP_TIMEOUT_MS)
   let currentBaseUrl = baseUrl
   while (Date.now() < deadline) {
     const statusResponse = await pollWeChatQrStatus({

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { describe, it } from 'node:test'
 import {
   WECHAT_TRANSPORT_MANIFEST,
@@ -33,6 +34,17 @@ describe('WeChat transport contract', () => {
     )
     assert.equal(setupMethods[0]?.recommended, true)
     assert.deepEqual(setupMethods[0]?.outputSecretKeys, ['token'])
+  })
+
+  it('keeps the PiAgent plugin descriptor in sync with QR setup methods', () => {
+    const descriptor = JSON.parse(readFileSync(new URL('../.piagent-plugin/plugin.json', import.meta.url), 'utf8'))
+    const setupMethods = descriptor.contributes?.settings?.setupMethods ?? []
+
+    assert.deepEqual(
+      setupMethods.map((method: { id: string; kind: string }) => `${method.id}:${method.kind}`),
+      ['wechat_qr_login:qr', 'manual_ilink_config:form'],
+    )
+    assert.equal(descriptor.contributes?.settings?.fields?.[0]?.label, 'iLink Bot ID')
   })
 
   it('resolves the QR-login token and account id', () => {
@@ -142,7 +154,7 @@ describe('WeChat transport contract', () => {
     assert.equal(targets[0]?.description?.includes('Internal route ids'), true)
   })
 
-  it('starts QR account setup with an expiring QR event', async () => {
+  it('starts QR account setup with a two-minute QR event', async () => {
     const calls: string[] = []
     const fetchImpl: typeof fetch = async (url) => {
       calls.push(String(url))
@@ -162,6 +174,7 @@ describe('WeChat transport contract', () => {
       startSetupPolling: false,
     } as any)
 
+    const beforeStartedAtMs = Date.now()
     const result = await (plugin as any).startAccountSetup({
       accountId: 'default',
       methodId: 'wechat_qr_login',
@@ -169,12 +182,15 @@ describe('WeChat transport contract', () => {
         baseUrl: 'https://ilink.example.test',
       },
     })
+    const afterStartedAtMs = Date.now()
 
     assert.equal(result.accountId, 'default')
     assert.equal(result.methodId, 'wechat_qr_login')
     assert.equal(result.events[0]?.type, 'qr')
     assert.equal(result.events[0]?.qrImageDataUrl, 'data:image/png;base64,abc')
-    assert.ok(Date.parse(result.expiresAt) > Date.now())
+    const expiresAtMs = Date.parse(result.expiresAt)
+    assert.ok(expiresAtMs >= beforeStartedAtMs + 2 * 60 * 1000)
+    assert.ok(expiresAtMs <= afterStartedAtMs + 2 * 60 * 1000)
     assert.equal(calls[0]?.includes('/ilink/bot/get_bot_qrcode'), true)
   })
 })

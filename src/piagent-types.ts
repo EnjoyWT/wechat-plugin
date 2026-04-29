@@ -23,13 +23,87 @@ export type TransportPluginSettingsField = {
   options?: TransportPluginSettingsFieldOption[]
 }
 
+export type TransportPluginAccountSetupMethodKind = 'form' | 'qr' | 'redirect' | 'cli_import'
+
+export type TransportPluginAccountSetupMethod = {
+  id: string
+  kind: TransportPluginAccountSetupMethodKind
+  label: string
+  description?: string
+  recommended?: boolean
+  outputConfigKeys?: string[]
+  outputSecretKeys?: string[]
+  fields?: string[]
+}
+
 export type TransportPluginSettingsSchema = {
   scope: 'transport_account'
   supportsMultipleAccounts?: boolean
+  setupMethods?: TransportPluginAccountSetupMethod[]
   fields: TransportPluginSettingsField[]
 }
 
 export type TransportPluginAccountConfigValue = string | number | boolean | null
+
+export type TransportPluginAccountSetupEventState =
+  | 'waiting_scan'
+  | 'scanned'
+  | 'waiting_confirm'
+  | 'completed'
+  | 'expired'
+  | 'cancelled'
+  | 'failed'
+
+export type TransportPluginAccountSetupEventBase = {
+  pluginId?: string
+  accountId?: string
+  methodId?: string
+  sessionId: string
+}
+
+export type TransportPluginAccountSetupEvent =
+  | (TransportPluginAccountSetupEventBase & {
+      type: 'qr'
+      qrText?: string
+      qrImageDataUrl?: string
+      qrUrl?: string
+      expiresAt: string
+    })
+  | (TransportPluginAccountSetupEventBase & {
+      type: 'status'
+      state: TransportPluginAccountSetupEventState
+      message?: string
+    })
+  | (TransportPluginAccountSetupEventBase & {
+      type: 'completed'
+      config: Record<string, TransportPluginAccountConfigValue>
+      secrets?: Record<string, string>
+    })
+  | (TransportPluginAccountSetupEventBase & {
+      type: 'expired'
+      reason?: string
+    })
+  | (TransportPluginAccountSetupEventBase & {
+      type: 'failed'
+      retryable: boolean
+      error: string
+    })
+
+export type TransportPluginAccountSetupStartInput = {
+  accountId: string
+  methodId: string
+  initialValues?: Record<string, unknown>
+}
+
+export type TransportPluginAccountSetupStartResult = {
+  pluginId?: string
+  accountId: string
+  methodId: string
+  sessionId: string
+  startedAt: string
+  expiresAt?: string | null
+  events?: TransportPluginAccountSetupEvent[]
+}
 
 export type TransportPluginAccountRuntimeConfig = {
   config: Record<string, TransportPluginAccountConfigValue>
@@ -398,6 +472,13 @@ export type ImTransportPlugin = {
   getDiagnostics(accountId: string): Promise<ImPluginDiagnostics> | ImPluginDiagnostics
   connect(accountId: string): Promise<void> | void
   disconnect(accountId: string): Promise<void> | void
+  startAccountSetup?(
+    input: TransportPluginAccountSetupStartInput
+  ): Promise<TransportPluginAccountSetupStartResult> | TransportPluginAccountSetupStartResult
+  cancelAccountSetup?(sessionId: string): Promise<void> | void
+  onAccountSetupEvent?(
+    handler: (event: TransportPluginAccountSetupEvent) => Promise<void> | void
+  ): () => void
   send(command: ImDeliveryCommand): Promise<ImDeliveryResult> | ImDeliveryResult
   onInbound(handler: (event: ImTransportInboundEvent) => Promise<void> | void): () => void
 }

@@ -24,6 +24,17 @@ describe('WeChat transport contract', () => {
     assert.equal(WECHAT_TRANSPORT_MANIFEST.contributes?.settings?.supportsMultipleAccounts, false)
   })
 
+  it('declares QR and manual account setup methods', () => {
+    const setupMethods = (WECHAT_TRANSPORT_MANIFEST.contributes?.settings as any)?.setupMethods ?? []
+
+    assert.deepEqual(
+      setupMethods.map((method: { id: string; kind: string }) => `${method.id}:${method.kind}`),
+      ['wechat_qr_login:qr', 'manual_ilink_config:form'],
+    )
+    assert.equal(setupMethods[0]?.recommended, true)
+    assert.deepEqual(setupMethods[0]?.outputSecretKeys, ['token'])
+  })
+
   it('resolves the QR-login token and account id', () => {
     const account = resolveWeChatAccountConfig('default', runtimeConfig)
 
@@ -129,5 +140,41 @@ describe('WeChat transport contract', () => {
 
     assert.deepEqual(targets.map((target) => target.externalUserId), ['wx-user-1'])
     assert.equal(targets[0]?.description?.includes('Internal route ids'), true)
+  })
+
+  it('starts QR account setup with an expiring QR event', async () => {
+    const calls: string[] = []
+    const fetchImpl: typeof fetch = async (url) => {
+      calls.push(String(url))
+      return new Response(
+        JSON.stringify({
+          qrcode: 'qr-token-1',
+          qrcode_img_content: 'data:image/png;base64,abc',
+        }),
+        {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        },
+      )
+    }
+    const plugin = new WeChatTransportPlugin({
+      fetchImpl,
+      startSetupPolling: false,
+    } as any)
+
+    const result = await (plugin as any).startAccountSetup({
+      accountId: 'default',
+      methodId: 'wechat_qr_login',
+      initialValues: {
+        baseUrl: 'https://ilink.example.test',
+      },
+    })
+
+    assert.equal(result.accountId, 'default')
+    assert.equal(result.methodId, 'wechat_qr_login')
+    assert.equal(result.events[0]?.type, 'qr')
+    assert.equal(result.events[0]?.qrImageDataUrl, 'data:image/png;base64,abc')
+    assert.ok(Date.parse(result.expiresAt) > Date.now())
+    assert.equal(calls[0]?.includes('/ilink/bot/get_bot_qrcode'), true)
   })
 })

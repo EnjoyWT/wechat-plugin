@@ -1,10 +1,71 @@
 {
   "id": "wechat",
-  "name": "WeChat",
+  "kind": "transport",
+  "apiVersion": "1",
   "version": "0.1.0",
-  "description": "WeChat iLink Bot API transport for PiAgent.",
-  "entry": "dist/index.mjs",
-  "capabilities": [
-    "im.transport"
-  ]
+  "entry": "./dist/index.mjs",
+  "displayName": "WeChat",
+  "description": "WeChat iLink Bot API transport. Use pnpm run login to scan a QR code first.",
+  "permissions": {
+    "network": [
+      "ilinkai.weixin.qq.com"
+    ]
+  },
+  "contributes": {
+    "transport": {},
+    "settings": {
+      "scope": "transport_account",
+      "supportsMultipleAccounts": false,
+      "fields": [
+        {
+          "key": "accountExternalId",
+          "type": "text",
+          "label": "WeChat Bot Account ID",
+          "required": true
+        },
+        {
+          "key": "token",
+          "type": "secret",
+          "label": "WeChat Bot Token",
+          "required": true
+        },
+        {
+          "key": "baseUrl",
+          "type": "text",
+          "label": "iLink Base URL",
+          "defaultValue": "https://ilinkai.weixin.qq.com"
+        },
+        {
+          "key": "allowedUserIds",
+          "type": "text",
+          "label": "Allowed user IDs"
+        },
+        {
+          "key": "groupPolicy",
+          "type": "select",
+          "label": "Group policy",
+          "defaultValue": "disabled",
+          "options": [
+            {
+              "value": "disabled",
+              "label": "Disabled"
+            },
+            {
+              "value": "allowlist",
+              "label": "Allowlist"
+            },
+            {
+              "value": "all",
+              "label": "All groups"
+            }
+          ]
+        },
+        {
+          "key": "allowedGroupIds",
+          "type": "text",
+          "label": "Allowed group IDs"
+        }
+      ]
+    }
+  }
 }

@@ -12,6 +12,10 @@ import type {
   PluginLogger,
   PluginManifest,
   TransportPluginAccountRuntimeConfig,
+  TransportPluginAccountSetupEvent,
+  TransportPluginAccountSetupEventState,
+  TransportPluginAccountSetupStartInput,
+  TransportPluginAccountSetupStartResult,
   ImTransportPlugin,
   TransportTargetEntry,
   TransportTargetListQuery,
@@ -33,6 +37,9 @@ const ITEM_TEXT = 1
 const MSG_TYPE_BOT = 2
 const MSG_STATE_FINISH = 2
 const LONG_POLL_TIMEOUT_MS = 35_000
+const QR_SETUP_METHOD_ID = 'wechat_qr_login'
+const MANUAL_SETUP_METHOD_ID = 'manual_ilink_config'
+const QR_SETUP_TIMEOUT_MS = 8 * 60 * 1000
 
 type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>
 
@@ -51,7 +58,10 @@ export type WeChatTransportOptions = {
   logger?: PluginLogger
   fetchImpl?: FetchLike
   startPolling?: boolean
+  startSetupPolling?: boolean
   pollIntervalMs?: number
+  setupPollIntervalMs?: number
+  setupTimeoutMs?: number
   resolveAccountConfig?: (
     accountId: string
   ) => WeChatAccountConfig | TransportPluginAccountRuntimeConfig | null
@@ -62,6 +72,16 @@ type ConnectedWeChatAccount = {
   abortController: AbortController
   syncBuf: string
   recentMessageIds: Map<string, number>
+}
+
+type WeChatQrSetupSession = {
+  sessionId: string
+  accountId: string
+  methodId: string
+  qrcode: string
+  baseUrl: string
+  expiresAtMs: number
+  abortController: AbortController
 }
 
 export type WeChatIlinkMessage = {
@@ -115,7 +135,7 @@ export const WECHAT_TRANSPORT_MANIFEST: PluginManifest = {
   version: '0.1.0',
   entry: './dist/index.mjs',
   displayName: 'WeChat',
-  description: 'WeChat iLink Bot API transport. Use pnpm run login to scan a QR code first.',
+  description: 'WeChat iLink Bot API transport with QR login or manual iLink configuration.',
   permissions: {
     network: ['ilinkai.weixin.qq.com'],
   },
@@ -124,20 +144,37 @@ export const WECHAT_TRANSPORT_MANIFEST: PluginManifest = {
     settings: {
       scope: 'transport_account',
       supportsMultipleAccounts: false,
+      setupMethods: [
+        {
+          id: QR_SETUP_METHOD_ID,
+          kind: 'qr',
+          label: 'Scan QR code',
+          description: 'Use WeChat to scan an iLink QR code and let the plugin fill bot credentials.',
+          recommended: true,
+          outputConfigKeys: ['accountExternalId', 'baseUrl', 'userId'],
+          outputSecretKeys: ['token'],
+        },
+        {
+          id: MANUAL_SETUP_METHOD_ID,
+          kind: 'form',
+          label: 'Manual iLink configuration',
+          fields: ['accountExternalId', 'token', 'baseUrl', 'allowedUserIds', 'groupPolicy', 'allowedGroupIds'],
+        },
+      ],
       fields: [
         {
           key: 'accountExternalId',
           type: 'text',
-          label: 'WeChat Bot Account ID',
+          label: 'iLink Bot ID',
           required: true,
-          description: 'The ilink_bot_id returned by pnpm run login.',
+          description: 'The ilink_bot_id returned by QR login or pnpm run login.',
         },
         {
           key: 'token',
           type: 'secret',
-          label: 'WeChat Bot Token',
+          label: 'iLink Bot Token',
           required: true,
-          description: 'The bot_token returned by pnpm run login.',
+          description: 'The bot_token returned by QR login or pnpm run login.',
         },
         {
           key: 'baseUrl',
@@ -320,17 +357,25 @@ export class WeChatTransportPlugin implements ImTransportPlugin {
   private readonly logger: PluginLogger
   private readonly fetchImpl: FetchLike
   private readonly startPolling: boolean
+  private readonly startSetupPolling: boolean
   private readonly pollIntervalMs: number
+  private readonly setupPollIntervalMs: number
+  private readonly setupTimeoutMs: number
   private readonly resolveConfig?: WeChatTransportOptions['resolveAccountConfig']
   private readonly accounts = new Map<string, ConnectedWeChatAccount>()
   private readonly inboundHandlers = new Set<(event: ImTransportInboundEvent) => Promise<void> | void>()
+  private readonly setupHandlers = new Set<(event: TransportPluginAccountSetupEvent) => Promise<void> | void>()
+  private readonly setupSessions = new Map<string, WeChatQrSetupSession>()
   private readonly contextTokens = new Map<string, string>()
 
   constructor(options: WeChatTransportOptions = {}) {
     this.logger = options.logger ?? noopLogger
     this.fetchImpl = options.fetchImpl ?? fetch
     this.startPolling = options.startPolling ?? true
+    this.startSetupPolling = options.startSetupPolling ?? true
     this.pollIntervalMs = options.pollIntervalMs ?? 1000
+    this.setupPollIntervalMs = options.setupPollIntervalMs ?? 1500
+    this.setupTimeoutMs = options.setupTimeoutMs ?? QR_SETUP_TIMEOUT_MS
     this.resolveConfig = options.resolveAccountConfig
   }
 
@@ -422,6 +467,81 @@ export class WeChatTransportPlugin implements ImTransportPlugin {
     connected.abortController.abort()
   }
 
+  async startAccountSetup(
+    input: TransportPluginAccountSetupStartInput
+  ): Promise<TransportPluginAccountSetupStartResult> {
+    if (input.methodId !== QR_SETUP_METHOD_ID) {
+      throw new Error(`Unsupported WeChat setup method: ${input.methodId}`)
+    }
+
+    const initialValues = input.initialValues ?? {}
+    const baseUrl = trimTrailingSlash(readString(initialValues.baseUrl) ?? ILINK_BASE_URL)
+    const botType = readString(initialValues.botType) ?? '3'
+    const timeoutMs = readNumber(initialValues.timeoutMs) ?? this.setupTimeoutMs
+    const qr = await getWeChatQrCode({
+      fetchImpl: this.fetchImpl,
+      baseUrl,
+      botType,
+    })
+    const sessionId = randomUUID()
+    const startedAt = new Date().toISOString()
+    const expiresAtMs = Date.now() + timeoutMs
+    const expiresAt = new Date(expiresAtMs).toISOString()
+    const session: WeChatQrSetupSession = {
+      sessionId,
+      accountId: input.accountId,
+      methodId: input.methodId,
+      qrcode: qr.qrcode,
+      baseUrl,
+      expiresAtMs,
+      abortController: new AbortController(),
+    }
+    this.setupSessions.set(sessionId, session)
+
+    if (this.startSetupPolling) {
+      setTimeout(() => {
+        void this.pollQrSetupSession(session)
+      }, 0)
+    }
+
+    const qrEvent: TransportPluginAccountSetupEvent = {
+      type: 'qr',
+      accountId: input.accountId,
+      methodId: input.methodId,
+      sessionId,
+      qrText: qr.qrcode,
+      qrImageDataUrl: qr.qrcodeImgContent ?? undefined,
+      qrUrl: qr.qrcode.startsWith('http') ? qr.qrcode : undefined,
+      expiresAt,
+    }
+
+    return {
+      accountId: input.accountId,
+      methodId: input.methodId,
+      sessionId,
+      startedAt,
+      expiresAt,
+      events: [qrEvent],
+    }
+  }
+
+  cancelAccountSetup(sessionId: string): void {
+    const session = this.setupSessions.get(sessionId)
+    if (!session) {
+      return
+    }
+    this.setupSessions.delete(sessionId)
+    session.abortController.abort()
+    void this.emitAccountSetupEvent({
+      type: 'status',
+      accountId: session.accountId,
+      methodId: session.methodId,
+      sessionId: session.sessionId,
+      state: 'cancelled',
+      message: 'WeChat QR setup was cancelled.',
+    })
+  }
+
   async send(command: ImDeliveryCommand): Promise<ImDeliveryResult> {
     const connected = this.accounts.get(command.accountId)
     if (!connected) {
@@ -498,6 +618,15 @@ export class WeChatTransportPlugin implements ImTransportPlugin {
     this.inboundHandlers.add(handler)
     return () => {
       this.inboundHandlers.delete(handler)
+    }
+  }
+
+  onAccountSetupEvent(
+    handler: (event: TransportPluginAccountSetupEvent) => Promise<void> | void
+  ): () => void {
+    this.setupHandlers.add(handler)
+    return () => {
+      this.setupHandlers.delete(handler)
     }
   }
 
@@ -588,6 +717,111 @@ export class WeChatTransportPlugin implements ImTransportPlugin {
     }
   }
 
+  private async pollQrSetupSession(session: WeChatQrSetupSession): Promise<void> {
+    let currentBaseUrl = session.baseUrl
+    while (!session.abortController.signal.aborted && Date.now() < session.expiresAtMs) {
+      try {
+        const statusResponse = await pollWeChatQrStatus({
+          fetchImpl: this.fetchImpl,
+          baseUrl: currentBaseUrl,
+          qrcode: session.qrcode,
+        })
+        const status = readString(statusResponse.status) ?? 'wait'
+        if (status === 'scaned_but_redirect') {
+          const redirectHost = readString(statusResponse.redirect_host)
+          if (redirectHost) {
+            currentBaseUrl = `https://${redirectHost}`
+          }
+          await this.emitQrSetupStatus(session, 'waiting_confirm', 'QR code scanned; waiting for confirmation.')
+        } else if (status === 'scaned' || status === 'scanned') {
+          await this.emitQrSetupStatus(session, 'scanned', 'QR code scanned.')
+        } else {
+          await this.emitQrSetupStatus(session, 'waiting_scan', 'Waiting for QR scan.')
+        }
+
+        if (status === 'confirmed') {
+          const accountExternalId = readString(statusResponse.ilink_bot_id)
+          const token = readString(statusResponse.bot_token)
+          if (!accountExternalId || !token) {
+            throw new Error('WeChat QR login confirmed but did not return ilink_bot_id and bot_token.')
+          }
+          this.setupSessions.delete(session.sessionId)
+          await this.emitAccountSetupEvent({
+            type: 'completed',
+            accountId: session.accountId,
+            methodId: session.methodId,
+            sessionId: session.sessionId,
+            config: {
+              accountExternalId,
+              baseUrl: readString(statusResponse.baseurl) ?? currentBaseUrl,
+              userId: readString(statusResponse.ilink_user_id),
+            },
+            secrets: {
+              token,
+            },
+          })
+          return
+        }
+
+        if (status === 'expired') {
+          this.setupSessions.delete(session.sessionId)
+          await this.emitAccountSetupEvent({
+            type: 'expired',
+            accountId: session.accountId,
+            methodId: session.methodId,
+            sessionId: session.sessionId,
+            reason: 'WeChat QR code expired.',
+          })
+          return
+        }
+      } catch (error) {
+        if (!session.abortController.signal.aborted) {
+          this.setupSessions.delete(session.sessionId)
+          await this.emitAccountSetupEvent({
+            type: 'failed',
+            accountId: session.accountId,
+            methodId: session.methodId,
+            sessionId: session.sessionId,
+            retryable: true,
+            error: error instanceof Error ? error.message : String(error),
+          })
+        }
+        return
+      }
+
+      await delay(this.setupPollIntervalMs, undefined, {
+        signal: session.abortController.signal,
+      }).catch(() => undefined)
+    }
+
+    if (session.abortController.signal.aborted) {
+      return
+    }
+    this.setupSessions.delete(session.sessionId)
+    await this.emitAccountSetupEvent({
+      type: 'expired',
+      accountId: session.accountId,
+      methodId: session.methodId,
+      sessionId: session.sessionId,
+      reason: 'WeChat QR login timed out.',
+    })
+  }
+
+  private async emitQrSetupStatus(
+    session: WeChatQrSetupSession,
+    state: TransportPluginAccountSetupEventState,
+    message: string
+  ): Promise<void> {
+    await this.emitAccountSetupEvent({
+      type: 'status',
+      accountId: session.accountId,
+      methodId: session.methodId,
+      sessionId: session.sessionId,
+      state,
+      message,
+    })
+  }
+
   private isDuplicate(connected: ConnectedWeChatAccount, messageId: string): boolean {
     const now = Date.now()
     for (const [id, seenAt] of connected.recentMessageIds) {
@@ -604,6 +838,12 @@ export class WeChatTransportPlugin implements ImTransportPlugin {
 
   private async emitInbound(event: ImTransportInboundEvent): Promise<void> {
     for (const handler of this.inboundHandlers) {
+      await handler(event)
+    }
+  }
+
+  private async emitAccountSetupEvent(event: TransportPluginAccountSetupEvent): Promise<void> {
+    for (const handler of this.setupHandlers) {
       await handler(event)
     }
   }

@@ -1,0 +1,10 @@
+node_modules/
+dist/
+coverage/
+*.log
+.env
+.env.*
+!.env.example
+
+# Keep pnpm lockfiles trackable even when a global gitignore ignores them.
+!pnpm-lock.yaml

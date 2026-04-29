@@ -1,0 +1,10 @@
+{
+  "id": "wechat",
+  "name": "WeChat",
+  "version": "0.1.0",
+  "description": "WeChat iLink Bot API transport for PiAgent.",
+  "entry": "dist/index.mjs",
+  "capabilities": [
+    "im.transport"
+  ]
+}

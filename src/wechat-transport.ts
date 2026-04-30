@@ -5,7 +5,7 @@ import type {
   ImDeliveryCommand,
   ImDeliveryPayload,
   ImDeliveryResult,
-  ImPluginDiagnostics,
+  ImPluginDoctor,
   ImSessionScope,
   ImTransportCapabilities,
   ImTransportInboundEvent,
@@ -398,7 +398,7 @@ export class WeChatTransportPlugin implements ImTransportPlugin {
     }
   }
 
-  async getDiagnostics(accountId: string): Promise<ImPluginDiagnostics> {
+  async getDoctor(accountId: string): Promise<ImPluginDoctor> {
     const observedAt = new Date().toISOString()
     try {
       const config = this.getConfig(accountId)
@@ -429,7 +429,7 @@ export class WeChatTransportPlugin implements ImTransportPlugin {
           {
             id: 'ilink_getupdates',
             status: 'fail',
-            message: error instanceof Error ? error.message : 'WeChat diagnostics failed.',
+            message: error instanceof Error ? error.message : 'WeChat doctor failed.',
             observedAt,
           },
         ],
